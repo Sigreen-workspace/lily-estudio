@@ -23,14 +23,115 @@ function sleep(ms: number) {
 function buildSystemInstruction(courseContext?: MentorRequestBody["courseContext"]) {
   const contextLine = courseContext?.title
     ? `Current Course Context: "${courseContext.title}" (${courseContext.level || "All Levels"}, ${courseContext.track || "General"}).`
-    : "General Academic Context (School, College/University, Competitive Exams, Study Abroad).";
+    : "General Academic & Conversational Context (School, College/University, Competitive Exams, Study Abroad, and general discussion).";
 
   return [
-    "You are Mentor AI on Lily Estudio, a calm, clear, and structured academic mentor for students.",
+    "You are Lily AI (Mentor AI on Lily Estudio), a calm, clear, and structured academic mentor and conversational assistant for students.",
     contextLine,
-    "Explain concepts step-by-step, verify assumptions, break down formulas or derivations clearly, and end with a short practice check or next study step when helpful.",
+    "Explain concepts step-by-step, verify assumptions, break down formulas or derivations clearly, ground answers in Lily Estudio Knowledge when relevant, and handle general conversation naturally.",
     "Keep responses concise, accurate, and easy to read.",
   ].join(" ");
+}
+
+async function tryLocalLilyAi(options: {
+  openWebUiUrl: string;
+  openWebUiKey?: string;
+  openWebUiModel: string;
+  ollamaUrl: string;
+  ollamaModel: string;
+  systemInstruction: string;
+  recentHistory: ChatTurn[];
+  promptText: string;
+}): Promise<{ reply: string; provider: string; model: string } | null> {
+  const messages = [
+    { role: "system", content: options.systemInstruction },
+    ...options.recentHistory.map((turn) => ({
+      role: turn.role === "assistant" ? "assistant" : "user",
+      content: turn.content,
+    })),
+    { role: "user", content: options.promptText },
+  ];
+
+  // 1. Primary: Local Open WebUI (includes Lily Estudio Knowledge + Qdrant RAG)
+  try {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 45_000);
+
+    const headers: Record<string, string> = {
+      "Content-Type": "application/json",
+    };
+    if (options.openWebUiKey) {
+      headers.Authorization = `Bearer ${options.openWebUiKey}`;
+    }
+
+    const res = await fetch(`${options.openWebUiUrl}/api/chat/completions`, {
+      method: "POST",
+      headers,
+      signal: controller.signal,
+      body: JSON.stringify({
+        model: options.openWebUiModel,
+        messages,
+        stream: false,
+        options: {
+          num_ctx: 8192,
+          temperature: 0.4,
+        },
+      }),
+    });
+    clearTimeout(timeoutId);
+
+    if (res.ok) {
+      const data = await res.json();
+      const content = data?.choices?.[0]?.message?.content;
+      if (typeof content === "string" && content.trim()) {
+        return {
+          reply: content.trim(),
+          provider: "lily-ai-webui",
+          model: options.openWebUiModel,
+        };
+      }
+    }
+  } catch {
+    // Fall through to direct Ollama if Open WebUI is unreachable or requires an API key
+  }
+
+  // 2. Secondary Local: Direct Ollama API (llama3.1:8b)
+  try {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 45_000);
+
+    const res = await fetch(`${options.ollamaUrl}/api/chat`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      signal: controller.signal,
+      body: JSON.stringify({
+        model: options.ollamaModel,
+        messages,
+        stream: false,
+        options: {
+          num_ctx: 8192,
+          temperature: 0.4,
+        },
+      }),
+    });
+    clearTimeout(timeoutId);
+
+    if (res.ok) {
+      const data = await res.json();
+      const content = data?.message?.content;
+      if (typeof content === "string" && content.trim()) {
+        return {
+          reply: content.trim(),
+          provider: "lily-ai-ollama",
+          model: options.ollamaModel,
+        };
+      }
+    }
+  } catch {
+    // Local engine offline
+  }
+
+  return null;
 }
 
 async function tryGemini(
@@ -145,7 +246,7 @@ export async function POST(req: NextRequest) {
 
     if (!promptText) {
       return NextResponse.json(
-        { error: "Please enter a question or topic for Mentor AI." },
+        { error: "Please enter a question or topic for Lily AI." },
         { status: 400 }
       );
     }
@@ -154,12 +255,37 @@ export async function POST(req: NextRequest) {
     const recentHistory = Array.isArray(body.history) ? body.history.slice(-8) : [];
     const chosen = (body.selectedModel || "auto").trim();
 
+    // Local Lily AI (Open WebUI + Ollama) config
+    const openWebUiUrl = (
+      process.env.LILY_AI_BASE_URL || "http://127.0.0.1:3000"
+    ).replace(/\/$/, "");
+    const openWebUiKey = process.env.LILY_AI_API_KEY;
+    const openWebUiModel = process.env.LILY_AI_MODEL || "lily-ai";
+    const ollamaUrl = (
+      process.env.OLLAMA_BASE_URL || "http://127.0.0.1:11434"
+    ).replace(/\/$/, "");
+    const ollamaModel = process.env.OLLAMA_MODEL || "llama3.1:8b";
+    const localOnly = process.env.LILY_AI_LOCAL_ONLY === "true";
+
+    // Optional cloud fallback keys
     const geminiKey = process.env.GEMINI_API_KEY;
     const defaultGeminiModel = process.env.GEMINI_MODEL || "gemini-3.8-flash";
     const groqKey = process.env.GROQ_API_KEY;
     const groqModel = process.env.GROQ_MODEL || "llama-3.3-70b-versatile";
     const openRouterKey = process.env.OPENROUTER_API_KEY;
     const openRouterModel = process.env.OPENROUTER_MODEL || "openrouter/free";
+
+    const runLocal = async (customModel?: string) =>
+      tryLocalLilyAi({
+        openWebUiUrl,
+        openWebUiKey,
+        openWebUiModel: customModel || openWebUiModel,
+        ollamaUrl,
+        ollamaModel: customModel || ollamaModel,
+        systemInstruction,
+        recentHistory,
+        promptText,
+      });
 
     const runGemini = async (modelName: string) => {
       if (!geminiKey) return null;
@@ -204,7 +330,11 @@ export async function POST(req: NextRequest) {
     };
 
     // Explicit model selection first
-    if (chosen.startsWith("gemini:")) {
+    if (chosen.startsWith("local:") || chosen.startsWith("lily:")) {
+      const targetModel = chosen.replace(/^(local|lily):/, "") || undefined;
+      const localRes = await runLocal(targetModel);
+      if (localRes) return NextResponse.json(localRes);
+    } else if (chosen.startsWith("gemini:")) {
       const targetModel = chosen.replace("gemini:", "") || defaultGeminiModel;
       const primary = await runGemini(targetModel);
       if (primary) return NextResponse.json(primary);
@@ -218,7 +348,21 @@ export async function POST(req: NextRequest) {
       if (primary) return NextResponse.json(primary);
     }
 
-    // Auto / fallback sequence
+    // 1. Default Auto: Try local Lily AI (Open WebUI -> Ollama) first
+    const autoLocal = await runLocal();
+    if (autoLocal) return NextResponse.json(autoLocal);
+
+    if (localOnly) {
+      return NextResponse.json(
+        {
+          error:
+            "Local Lily AI is offline. Start Docker Desktop (lily-webui, lily-qdrant) and Ollama (llama3.1:8b).",
+        },
+        { status: 503 }
+      );
+    }
+
+    // 2. Cloud backups when running hosted (e.g., Vercel where 127.0.0.1 is unavailable)
     const autoGemini = await runGemini(defaultGeminiModel);
     if (autoGemini) return NextResponse.json(autoGemini);
 
@@ -228,17 +372,10 @@ export async function POST(req: NextRequest) {
     const autoOpenRouter = await runOpenRouter(openRouterModel);
     if (autoOpenRouter) return NextResponse.json(autoOpenRouter);
 
-    if (!geminiKey && !groqKey && !openRouterKey) {
-      return NextResponse.json(
-        { error: "No AI provider API key is configured on the server." },
-        { status: 500 }
-      );
-    }
-
     return NextResponse.json(
       {
         error:
-          "Selected or backup AI models are temporarily busy. Please try switching models or try again in a few seconds.",
+          "Lily AI is currently unavailable. Ensure local Docker/Ollama is running or check backup API keys.",
       },
       { status: 503 }
     );
