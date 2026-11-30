@@ -275,13 +275,18 @@ export async function POST(req: NextRequest) {
     const ollamaModel = process.env.OLLAMA_MODEL || "llama3.1:8b";
     const localOnly = process.env.LILY_AI_LOCAL_ONLY === "true";
 
-    // Optional cloud fallback keys (used when hosted on Vercel)
+    // Cloud providers (24/7 hosted inference on Vercel)
+    const groqKey = process.env.GROQ_API_KEY;
+    const groqModel = process.env.GROQ_MODEL || "llama-3.1-8b-instant";
     const geminiKey = process.env.GEMINI_API_KEY;
     const defaultGeminiModel = process.env.GEMINI_MODEL || "gemini-2.5-flash";
-    const groqKey = process.env.GROQ_API_KEY;
-    const groqModel = process.env.GROQ_MODEL || "llama-3.3-70b-versatile";
     const openRouterKey = process.env.OPENROUTER_API_KEY;
     const openRouterModel = process.env.OPENROUTER_MODEL || "openrouter/free";
+
+    const isHostedWithoutTunnel =
+      process.env.VERCEL === "1" &&
+      !process.env.LILY_AI_BASE_URL &&
+      !process.env.OLLAMA_BASE_URL;
 
     const runLocal = async (customModel?: string) =>
       tryLocalLilyAi({
@@ -295,18 +300,6 @@ export async function POST(req: NextRequest) {
         promptText,
       });
 
-    const runGemini = async (modelName: string) => {
-      if (!geminiKey) return null;
-      const reply = await tryGemini(
-        geminiKey,
-        modelName,
-        systemInstruction,
-        recentHistory,
-        promptText
-      );
-      return reply ? { reply, provider: "gemini", model: modelName } : null;
-    };
-
     const runGroq = async (modelName: string = groqModel) => {
       if (!groqKey) return null;
       const reply = await tryOpenAiCompatibleProvider({
@@ -318,6 +311,18 @@ export async function POST(req: NextRequest) {
         promptText,
       });
       return reply ? { reply, provider: "groq", model: modelName } : null;
+    };
+
+    const runGemini = async (modelName: string) => {
+      if (!geminiKey) return null;
+      const reply = await tryGemini(
+        geminiKey,
+        modelName,
+        systemInstruction,
+        recentHistory,
+        promptText
+      );
+      return reply ? { reply, provider: "gemini", model: modelName } : null;
     };
 
     const runOpenRouter = async (modelName: string = openRouterModel) => {
@@ -342,13 +347,13 @@ export async function POST(req: NextRequest) {
       const targetModel = chosen.replace(/^(local|lily):/, "") || undefined;
       const localRes = await runLocal(targetModel);
       if (localRes) return NextResponse.json(localRes);
-    } else if (chosen.startsWith("gemini:")) {
-      const targetModel = chosen.replace("gemini:", "") || defaultGeminiModel;
-      const primary = await runGemini(targetModel);
-      if (primary) return NextResponse.json(primary);
     } else if (chosen.startsWith("groq:")) {
       const targetModel = chosen.replace("groq:", "") || groqModel;
       const primary = await runGroq(targetModel);
+      if (primary) return NextResponse.json(primary);
+    } else if (chosen.startsWith("gemini:")) {
+      const targetModel = chosen.replace("gemini:", "") || defaultGeminiModel;
+      const primary = await runGemini(targetModel);
       if (primary) return NextResponse.json(primary);
     } else if (chosen.startsWith("openrouter:")) {
       const targetModel = chosen.replace("openrouter:", "") || openRouterModel;
@@ -356,8 +361,8 @@ export async function POST(req: NextRequest) {
       if (primary) return NextResponse.json(primary);
     }
 
-    // 1. Default Auto: Try local Lily AI (Open WebUI -> Ollama) first
-    const autoLocal = await runLocal();
+    // 1. Default Auto: Local Lily AI when running locally (or when a public tunnel URL is set)
+    const autoLocal = isHostedWithoutTunnel ? null : await runLocal();
     if (autoLocal) return NextResponse.json(autoLocal);
 
     if (localOnly) {
@@ -370,12 +375,13 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // 2. Cloud backups when running hosted (e.g., Vercel where 127.0.0.1 is unavailable)
-    const autoGemini = await runGemini(defaultGeminiModel);
-    if (autoGemini) return NextResponse.json(autoGemini);
-
+    // 2. Primary 24/7 Cloud Llama 3.1 8B (Groq) when hosted on Vercel
     const autoGroq = await runGroq(groqModel);
     if (autoGroq) return NextResponse.json(autoGroq);
+
+    // 3. Secondary Cloud Backups
+    const autoGemini = await runGemini(defaultGeminiModel);
+    if (autoGemini) return NextResponse.json(autoGemini);
 
     const autoOpenRouter = await runOpenRouter(openRouterModel);
     if (autoOpenRouter) return NextResponse.json(autoOpenRouter);
