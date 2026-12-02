@@ -1,10 +1,8 @@
 import type { Metadata } from "next";
 import { Plus_Jakarta_Sans } from "next/font/google";
 import "./globals.css";
-import Header from "@/components/Header";
-import Footer from "@/components/Footer";
-import MentorAiAssistant from "@/components/MentorAiAssistant";
 import { AuthProvider } from "@/context/AuthContext";
+import LayoutShell from "@/components/LayoutShell";
 
 const plusJakarta = Plus_Jakarta_Sans({
   subsets: ["latin"],
@@ -34,10 +32,7 @@ export default function RootLayout({
         className={`${plusJakarta.className} antialiased min-h-screen flex flex-col bg-[#F8FAF8] text-slate-800 overflow-x-hidden`}
       >
         <AuthProvider>
-          <Header />
-          <main className="flex-1 w-full">{children}</main>
-          <Footer />
-          <MentorAiAssistant />
+          <LayoutShell>{children}</LayoutShell>
         </AuthProvider>
       </body>
     </html>

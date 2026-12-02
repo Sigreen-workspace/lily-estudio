@@ -1,20 +1,15 @@
 import { NextRequest, NextResponse } from "next/server";
 
 // ============================================================================
-// CUSTOMIZATION MARKERS — Tunable Timeouts, Context & Retry Settings
+// CUSTOMIZATION MARKERS — Tunable Timeouts, Context & Fallback Settings
 // ============================================================================
-// Fast health-check timeout when laptop is OFF (3s)
 const LOCAL_PING_TIMEOUT_MS = 3_000;
-// Full generation timeout when laptop is ON (allows cold-start model load)
 const LOCAL_GENERATION_TIMEOUT_MS = 60_000;
-// Context window size for local Ollama/WebUI (4096 keeps VRAM fast & stable)
 const LOCAL_NUM_CTX = 4096;
-// Cloud provider timeout per attempt
 const CLOUD_TIMEOUT_MS = 20_000;
-// Max retries when cloud provider returns 429 (Busy/Rate Limit) or 503
 const CLOUD_MAX_RETRIES = 2;
-// Default active Groq model fallback if GROQ_MODEL is unset or returns 404
 const DEFAULT_GROQ_MODEL = "openai/gpt-oss-120b";
+const DEFAULT_GEMINI_MODEL = "gemini-2.5-flash";
 // ============================================================================
 
 interface ChatTurn {
@@ -45,8 +40,8 @@ function buildSystemInstruction(courseContext?: MentorRequestBody["courseContext
   return [
     "You are Lily AI (Mentor AI on Lily Estudio), a calm, clear, and structured academic mentor and conversational assistant for students.",
     contextLine,
-    "Explain concepts step-by-step, verify assumptions, break down formulas or derivations clearly, ground answers in Lily Estudio Knowledge when relevant, and handle general conversation naturally.",
-    "Keep responses concise, accurate, and easy to read.",
+    "Format responses cleanly using short headings, bullet points, bold key terms, and numbered steps for derivations or problem breakdowns.",
+    "Ground answers in Lily Estudio Knowledge when relevant, verify assumptions, and keep explanations concise, accurate, and easy to read.",
   ].join(" ");
 }
 
@@ -115,7 +110,7 @@ async function tryLocalLilyAi(options: {
     }
   }
 
-  // 2. Secondary Local: Direct Ollama API (fast 3s ping, then full generation timeout)
+  // 2. Secondary Local: Direct Ollama API (3s fast ping -> 60s generation)
   const pingController = new AbortController();
   const pingTimeout = setTimeout(() => pingController.abort(), LOCAL_PING_TIMEOUT_MS);
   let ollamaReachable = false;
@@ -127,10 +122,10 @@ async function tryLocalLilyAi(options: {
     });
     ollamaReachable = pingRes.ok;
     if (!pingRes.ok) {
-      console.error("Ollama ping non-OK status:", resStatusSafe(pingRes.status));
+      console.error("Ollama ping non-OK status:", pingRes.status);
     }
   } catch (err) {
-    console.error("Ollama ping failed (laptop likely OFF or tunnel down):", err);
+    console.error("Ollama ping failed (laptop OFF or tunnel unreachable):", err);
   } finally {
     clearTimeout(pingTimeout);
   }
@@ -176,10 +171,6 @@ async function tryLocalLilyAi(options: {
   }
 
   return null;
-}
-
-function resStatusSafe(status: number) {
-  return Number.isFinite(status) ? status : 0;
 }
 
 async function tryGemini(
@@ -317,7 +308,6 @@ async function tryOpenAiCompatibleProvider(options: {
         );
       }
 
-      // Retry automatically when provider is temporarily busy (429 / 503)
       if (res.status === 429 || res.status === 503) {
         await sleep(600 * attempt);
         continue;
@@ -370,7 +360,7 @@ export async function POST(req: NextRequest) {
     const groqKey = process.env.GROQ_API_KEY;
     const groqModel = process.env.GROQ_MODEL || DEFAULT_GROQ_MODEL;
     const geminiKey = process.env.GEMINI_API_KEY;
-    const defaultGeminiModel = process.env.GEMINI_MODEL || "gemini-2.5-flash";
+    const defaultGeminiModel = process.env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL;
     const openRouterKey = process.env.OPENROUTER_API_KEY;
     const openRouterModel = process.env.OPENROUTER_MODEL || "openrouter/free";
 
@@ -392,10 +382,7 @@ export async function POST(req: NextRequest) {
       });
 
     const runGroq = async (modelName: string = groqModel) => {
-      if (!groqKey) {
-        console.error("GROQ_API_KEY is missing in environment variables.");
-        return null;
-      }
+      if (!groqKey) return null;
 
       const firstAttempt = await tryOpenAiCompatibleProvider({
         url: "https://api.groq.com/openai/v1/chat/completions",
@@ -410,9 +397,8 @@ export async function POST(req: NextRequest) {
         return { reply: firstAttempt.reply, provider: "groq", model: modelName };
       }
 
-      // If configured model is not found (404), retry once with DEFAULT_GROQ_MODEL
       if (firstAttempt?.status === 404 && modelName !== DEFAULT_GROQ_MODEL) {
-        const fallbackModelAttempt = await tryOpenAiCompatibleProvider({
+        const fallbackAttempt = await tryOpenAiCompatibleProvider({
           url: "https://api.groq.com/openai/v1/chat/completions",
           apiKey: groqKey,
           model: DEFAULT_GROQ_MODEL,
@@ -420,9 +406,9 @@ export async function POST(req: NextRequest) {
           recentHistory,
           promptText,
         });
-        if (fallbackModelAttempt?.reply) {
+        if (fallbackAttempt?.reply) {
           return {
-            reply: fallbackModelAttempt.reply,
+            reply: fallbackAttempt.reply,
             provider: "groq",
             model: DEFAULT_GROQ_MODEL,
           };

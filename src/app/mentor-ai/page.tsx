@@ -6,56 +6,353 @@ import {
   Sparkles,
   Send,
   Loader2,
-  RotateCcw,
   ArrowLeft,
-  BookOpen,
-  Lightbulb,
-  HelpCircle,
+  Copy,
+  Check,
+  RefreshCw,
+  Plus,
+  MessageSquare,
+  Trash2,
+  PanelLeftOpen,
+  PanelLeftClose,
 } from "lucide-react";
+
+// ============================================================================
+// CUSTOMIZATION MARKERS — Starter Prompts & Storage Key
+// ============================================================================
+const STORAGE_KEY = "lily_estudio_mentor_threads_v1";
+
+const STARTER_PROMPTS = [
+  "Explain a complex concept clearly with real-world examples",
+  "Break down a formula or derivation step-by-step",
+  "Help me solve a problem and check my approach",
+  "Summarize a topic into key notes and practice questions",
+];
+// ============================================================================
 
 interface ChatMessage {
   id: string;
   role: "user" | "assistant";
   content: string;
   meta?: string;
+  isError?: boolean;
 }
 
-const STARTER_PROMPTS = [
-  "Explain a core concept step-by-step with a worked example",
-  "Break down a formula and tell me when to apply it",
-  "Quiz me with 3 practice questions on my current topic",
-  "Help me structure a study plan for my upcoming exams",
-];
+interface ChatThread {
+  id: string;
+  title: string;
+  updatedAt: number;
+  messages: ChatMessage[];
+}
+
+function createWelcomeMessage(customText?: string): ChatMessage {
+  return {
+    id: "welcome",
+    role: "assistant",
+    content:
+      customText ||
+      "Hello! I'm **Lily AI**. Ask anything—concepts, step-by-step problem solving, code, exam prep, or general ideas.",
+  };
+}
+
+function createNewThread(): ChatThread {
+  return {
+    id: `thread-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    title: "New Chat",
+    updatedAt: Date.now(),
+    messages: [createWelcomeMessage()],
+  };
+}
+
+function loadInitialThreads(): ChatThread[] {
+  if (typeof window === "undefined") return [createNewThread()];
+  try {
+    const saved = window.localStorage.getItem(STORAGE_KEY);
+    if (saved) {
+      const parsed = JSON.parse(saved) as ChatThread[];
+      if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return [createNewThread()];
+}
+
+function normalizeHref(rawUrl: string): string {
+  const cleaned = rawUrl.trim().replace(/[),.;:!?]+$/, "");
+  if (/^https?:\/\//i.test(cleaned)) return cleaned;
+  return `https://${cleaned}`;
+}
+
+/**
+ * Lightweight, zero-dependency Markdown + clickable resource link renderer.
+ */
+function renderInlineFormatting(text: string): React.ReactNode[] {
+  const pattern =
+    /(\*\*[^*]+\*\*|`[^`]+`|https?:\/\/[^\s<]+|(?:www\.)?[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+(?:\/[^\s<]*)?)/g;
+  const tokens = text.split(pattern);
+
+  return tokens.map((token, idx) => {
+    if (!token) return null;
+
+    if (token.startsWith("**") && token.endsWith("**") && token.length > 4) {
+      return (
+        <strong key={idx} className="font-semibold text-slate-950">
+          {renderInlineFormatting(token.slice(2, -2))}
+        </strong>
+      );
+    }
+
+    if (token.startsWith("`") && token.endsWith("`") && token.length > 2) {
+      return (
+        <code
+          key={idx}
+          className="rounded-md bg-slate-200/75 px-1.5 py-0.5 font-mono text-[13px] text-slate-900"
+        >
+          {token.slice(1, -1)}
+        </code>
+      );
+    }
+
+    if (
+      /^https?:\/\//i.test(token) ||
+      /^(?:www\.)?[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+(?:\/[^\s<]*)?$/.test(token)
+    ) {
+      const trailingMatch = token.match(/([),.;:!?]+)$/);
+      const trailingPunct = trailingMatch ? trailingMatch[1] : "";
+      const linkLabel = trailingPunct
+        ? token.slice(0, -trailingPunct.length)
+        : token;
+      const href = normalizeHref(linkLabel);
+
+      return (
+        <React.Fragment key={idx}>
+          <a
+            href={href}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="font-medium text-[#5C899D] underline decoration-[#5C899D]/50 underline-offset-2 hover:text-[#3f687a] hover:decoration-[#5C899D] break-all"
+          >
+            {linkLabel}
+          </a>
+          {trailingPunct}
+        </React.Fragment>
+      );
+    }
+
+    return <React.Fragment key={idx}>{token}</React.Fragment>;
+  });
+}
+
+function FormattedMarkdown({ content }: { content: string }) {
+  const lines = content.split("\n");
+  const elements: React.ReactNode[] = [];
+  let i = 0;
+
+  while (i < lines.length) {
+    const line = lines[i];
+    const trimmed = line.trim();
+
+    if (trimmed.startsWith("```")) {
+      const codeLines: string[] = [];
+      i++;
+      while (i < lines.length && !lines[i].trim().startsWith("```")) {
+        codeLines.push(lines[i]);
+        i++;
+      }
+      elements.push(
+        <pre
+          key={`code-${i}`}
+          className="my-3 overflow-x-auto rounded-xl bg-slate-900 p-3.5 font-mono text-[13px] leading-relaxed text-slate-100"
+        >
+          <code>{codeLines.join("\n")}</code>
+        </pre>
+      );
+      i++;
+      continue;
+    }
+
+    if (!trimmed) {
+      i++;
+      continue;
+    }
+
+    const headingMatch = trimmed.match(/^(#{1,3})\s+(.+)$/);
+    if (headingMatch) {
+      const level = headingMatch[1].length;
+      const headingText = headingMatch[2];
+      const headingClass =
+        level === 1
+          ? "mt-4 mb-2 first:mt-0 text-lg font-bold tracking-tight text-slate-900"
+          : level === 2
+          ? "mt-4 mb-1.5 first:mt-0 text-base font-bold tracking-tight text-slate-900"
+          : "mt-3 mb-1 first:mt-0 text-[15px] font-bold text-slate-900";
+      elements.push(
+        <h3 key={`h-${i}`} className={headingClass}>
+          {renderInlineFormatting(headingText)}
+        </h3>
+      );
+      i++;
+      continue;
+    }
+
+    if (/^\*\*[^*]+\*\*:?$/.test(trimmed)) {
+      elements.push(
+        <p
+          key={`bh-${i}`}
+          className="mt-3.5 mb-1.5 first:mt-0 text-[15px] font-bold text-slate-900"
+        >
+          {renderInlineFormatting(trimmed.replace(/\*\*/g, ""))}
+        </p>
+      );
+      i++;
+      continue;
+    }
+
+    if (/^[-*]\s+/.test(trimmed)) {
+      const items: string[] = [];
+      while (i < lines.length && /^[-*]\s+/.test(lines[i].trim())) {
+        items.push(lines[i].trim().replace(/^[-*]\s+/, ""));
+        i++;
+      }
+      elements.push(
+        <ul
+          key={`ul-${i}`}
+          className="my-2.5 list-disc space-y-1.5 pl-5 text-slate-800"
+        >
+          {items.map((item, idx) => (
+            <li key={idx} className="leading-[1.65]">
+              {renderInlineFormatting(item)}
+            </li>
+          ))}
+        </ul>
+      );
+      continue;
+    }
+
+    if (/^\d+\.\s+/.test(trimmed)) {
+      const items: string[] = [];
+      while (i < lines.length && /^\d+\.\s+/.test(lines[i].trim())) {
+        items.push(lines[i].trim().replace(/^\d+\.\s+/, ""));
+        i++;
+      }
+      elements.push(
+        <ol
+          key={`ol-${i}`}
+          className="my-2.5 list-decimal space-y-1.5 pl-5 text-slate-800"
+        >
+          {items.map((item, idx) => (
+            <li key={idx} className="leading-[1.65]">
+              {renderInlineFormatting(item)}
+            </li>
+          ))}
+        </ol>
+      );
+      continue;
+    }
+
+    elements.push(
+      <p key={`p-${i}`} className="mb-2.5 last:mb-0 leading-[1.7] text-slate-800">
+        {renderInlineFormatting(trimmed)}
+      </p>
+    );
+    i++;
+  }
+
+  return <div className="space-y-0.5">{elements}</div>;
+}
 
 export default function MentorAiPage() {
+  const [threads, setThreads] = useState<ChatThread[]>(loadInitialThreads);
+  const [activeThreadId, setActiveThreadId] = useState<string>(
+    () => loadInitialThreads()[0]?.id || ""
+  );
+
+  const currentThread =
+    threads.find((t) => t.id === activeThreadId) || threads[0];
+  const effectiveThreadId = currentThread?.id || "";
+  const messages = currentThread?.messages || [createWelcomeMessage()];
+
   const [input, setInput] = useState("");
-  const [courseTitle, setCourseTitle] = useState("");
   const [selectedModel, setSelectedModel] = useState("auto");
   const [loading, setLoading] = useState(false);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [sidebarOpen, setSidebarOpen] = useState(true);
   const idCounterRef = useRef(1);
-  const [messages, setMessages] = useState<ChatMessage[]>([
-    {
-      id: "welcome",
-      role: "assistant",
-      content:
-        "Welcome to Lily AI! Ask any academic question, paste a problem for a step-by-step breakdown, or chat about your study goals.",
-    },
-  ]);
-
   const bottomRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
+    try {
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(threads.slice(0, 25)));
+    } catch {
+      // Ignore quota errors
+    }
+  }, [threads]);
+
+  useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages, loading]);
+  }, [messages.length, loading, effectiveThreadId]);
 
   const nextId = (prefix: string) => {
     idCounterRef.current += 1;
     return `${prefix}-${idCounterRef.current}`;
   };
 
-  const sendMessage = async (rawText: string) => {
-    const prompt = rawText.trim();
-    if (!prompt || loading) return;
+  const updateThreadMessages = (
+    threadId: string,
+    updater: (prevMsgs: ChatMessage[]) => ChatMessage[],
+    firstUserPrompt?: string
+  ) => {
+    setThreads((prev) =>
+      prev.map((t) => {
+        if (t.id !== threadId) return t;
+        const nextMsgs = updater(t.messages);
+        const derivedTitle =
+          t.title === "New Chat" && firstUserPrompt
+            ? firstUserPrompt.slice(0, 38) + (firstUserPrompt.length > 38 ? "..." : "")
+            : t.title;
+        return {
+          ...t,
+          title: derivedTitle,
+          updatedAt: Date.now(),
+          messages: nextMsgs,
+        };
+      })
+    );
+  };
+
+  const handleNewChat = () => {
+    if (loading) return;
+    const fresh = createNewThread();
+    setThreads((prev) => [fresh, ...prev]);
+    setActiveThreadId(fresh.id);
+    setInput("");
+  };
+
+  const handleDeleteThread = (threadId: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (loading) return;
+
+    const remaining = threads.filter((t) => t.id !== threadId);
+    if (remaining.length === 0) {
+      const replacement = createNewThread();
+      setThreads([replacement]);
+      setActiveThreadId(replacement.id);
+      return;
+    }
+
+    setThreads(remaining);
+    if (effectiveThreadId === threadId) {
+      setActiveThreadId(remaining[0].id);
+    }
+  };
+
+  const sendMessage = async (rawPrompt: string, baseMessages?: ChatMessage[]) => {
+    const prompt = rawPrompt.trim();
+    if (!prompt || loading || !effectiveThreadId) return;
+
+    const targetThreadId = effectiveThreadId;
+    const currentList = baseMessages ?? messages;
 
     const userMsg: ChatMessage = {
       id: nextId("u"),
@@ -63,8 +360,8 @@ export default function MentorAiPage() {
       content: prompt,
     };
 
-    const nextHistory = [...messages, userMsg];
-    setMessages(nextHistory);
+    const nextHistory = [...currentList, userMsg];
+    updateThreadMessages(targetThreadId, () => nextHistory, prompt);
     setInput("");
     setLoading(true);
 
@@ -76,20 +373,17 @@ export default function MentorAiPage() {
           message: prompt,
           selectedModel,
           history: nextHistory
-            .filter((m) => m.id !== "welcome")
+            .filter((m) => m.id !== "welcome" && !m.isError)
             .map(({ role, content }) => ({ role, content })),
-          courseContext: courseTitle.trim()
-            ? { title: courseTitle.trim() }
-            : undefined,
         }),
       });
 
-      const rawText = await res.text();
-      const trimmed = rawText.trim();
+      const responseText = await res.text();
+      const trimmed = responseText.trim();
 
       if (trimmed.startsWith("<!DOCTYPE") || trimmed.startsWith("<html")) {
         throw new Error(
-          "Received HTML instead of JSON from /api/mentor. Verify src/app/api/mentor/route.ts exists and restart npm run dev."
+          "Received HTML instead of JSON from /api/mentor. Verify src/app/api/mentor/route.ts exists."
         );
       }
 
@@ -122,7 +416,7 @@ export default function MentorAiPage() {
         : undefined;
 
       const replyId = nextId("a");
-      setMessages((prev) => [
+      updateThreadMessages(targetThreadId, (prev) => [
         ...prev,
         {
           id: replyId,
@@ -135,12 +429,13 @@ export default function MentorAiPage() {
       const errMsg =
         err instanceof Error ? err.message : "Failed to connect to Lily AI.";
       const errId = nextId("err");
-      setMessages((prev) => [
+      updateThreadMessages(targetThreadId, (prev) => [
         ...prev,
         {
           id: errId,
           role: "assistant",
-          content: `⚠️ ${errMsg}`,
+          content: errMsg,
+          isError: true,
         },
       ]);
     } finally {
@@ -148,156 +443,270 @@ export default function MentorAiPage() {
     }
   };
 
-  const handleReset = () => {
-    setMessages([
-      {
-        id: nextId("welcome"),
-        role: "assistant",
-        content: "Chat cleared. What would you like to work on next?",
-      },
-    ]);
+  const handleCopy = async (id: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedId(id);
+      setTimeout(() => setCopiedId(null), 1600);
+    } catch {
+      // Clipboard unavailable
+    }
+  };
+
+  const handleRegenerate = (assistantIdx: number) => {
+    if (loading || !effectiveThreadId) return;
+    for (let i = assistantIdx - 1; i >= 0; i--) {
+      if (messages[i].role === "user") {
+        const promptToRetry = messages[i].content;
+        const priorMessages = messages.slice(0, i);
+        updateThreadMessages(effectiveThreadId, () => priorMessages);
+        void sendMessage(promptToRetry, priorMessages);
+        break;
+      }
+    }
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      void sendMessage(input);
+    }
   };
 
   return (
-    <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-6">
-      <div className="bg-white rounded-3xl border border-slate-200/80 p-5 sm:p-6 shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-4">
-        <div className="space-y-1">
-          <Link
-            href="/"
-            className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#5C899D] hover:underline"
-          >
-            <ArrowLeft className="w-3.5 h-3.5" /> Back to Home
-          </Link>
-          <h1 className="text-2xl font-extrabold text-slate-800 flex items-center gap-2">
-            <Sparkles className="w-6 h-6 text-[#74B49B]" /> Lily Mentor AI
-          </h1>
-          <p className="text-xs text-slate-500">
-            Step-by-step academic guidance, problem breakdowns, and private study mentoring.
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2.5 text-xs">
-          <input
-            type="text"
-            value={courseTitle}
-            onChange={(e) => setCourseTitle(e.target.value)}
-            placeholder="Optional subject/course..."
-            className="px-3 py-2 rounded-xl border border-slate-200 bg-slate-50/70 focus:bg-white focus:outline-none focus:border-[#5C899D]"
-          />
-
-          <select
-            value={selectedModel}
-            onChange={(e) => setSelectedModel(e.target.value)}
-            aria-label="Select AI Engine"
-            className="px-3 py-2 rounded-xl border border-slate-200 bg-white font-semibold text-slate-700"
-          >
-            <option value="auto">Auto (Local Lily AI First)</option>
-            <option value="local:lily-ai">Local · Lily AI (Open WebUI)</option>
-            <option value="local:llama3.1:8b">Local · Ollama llama3.1:8b</option>
-          </select>
-
-          <button
-            type="button"
-            onClick={handleReset}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold transition cursor-pointer"
-          >
-            <RotateCcw className="w-3.5 h-3.5" /> Clear
-          </button>
-        </div>
-      </div>
-
-      <div className="bg-white rounded-3xl border border-slate-200/80 shadow-xs overflow-hidden flex flex-col min-h-136 max-h-168">
-        {messages.length <= 1 && (
-          <div className="p-4 sm:p-5 bg-slate-50/70 border-b border-slate-200/70 space-y-2.5">
-            <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500 inline-flex items-center gap-1.5">
-              <Lightbulb className="w-3.5 h-3.5 text-[#74B49B]" /> Quick Starters
-            </span>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              {STARTER_PROMPTS.map((prompt) => (
-                <button
-                  key={prompt}
-                  type="button"
-                  onClick={() => void sendMessage(prompt)}
-                  className="text-left p-3 rounded-2xl bg-white hover:bg-[#74B49B]/10 border border-slate-200/80 hover:border-[#74B49B]/50 text-xs font-medium text-slate-700 transition cursor-pointer flex items-start gap-2"
-                >
-                  <HelpCircle className="w-3.5 h-3.5 text-[#5C899D] shrink-0 mt-0.5" />
-                  <span>{prompt}</span>
-                </button>
-              ))}
+    <div className="w-full max-w-7xl mx-auto px-2 sm:px-6 lg:px-8 py-3 sm:py-4 flex-1 flex flex-col">
+      <div className="bg-white rounded-3xl border border-slate-200/80 shadow-xs overflow-hidden flex flex-1 min-h-140 h-[calc(100vh-5.75rem)]">
+        {/* Left Sidebar — Chat History & New Chat */}
+        {sidebarOpen && (
+          <aside className="w-64 sm:w-72 shrink-0 border-r border-slate-200/80 bg-slate-50/70 flex flex-col">
+            <div className="p-3.5 border-b border-slate-200/70 flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={handleNewChat}
+                className="flex-1 inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#74B49B] hover:bg-[#5f9c85] text-white text-xs sm:text-sm font-bold transition cursor-pointer"
+              >
+                <Plus className="w-4 h-4" /> New Chat
+              </button>
+              <button
+                type="button"
+                onClick={() => setSidebarOpen(false)}
+                title="Hide sidebar"
+                className="p-2 rounded-xl text-slate-500 hover:bg-slate-200/70 transition cursor-pointer"
+              >
+                <PanelLeftClose className="w-4 h-4" />
+              </button>
             </div>
-          </div>
+
+            <div className="flex-1 overflow-y-auto p-2.5 space-y-1">
+              {threads.map((thread) => {
+                const isActive = thread.id === effectiveThreadId;
+                return (
+                  <div
+                    key={thread.id}
+                    onClick={() => !loading && setActiveThreadId(thread.id)}
+                    role="button"
+                    tabIndex={0}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && !loading) setActiveThreadId(thread.id);
+                    }}
+                    className={`group flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl text-xs sm:text-[13px] font-medium transition cursor-pointer ${
+                      isActive
+                        ? "bg-white text-slate-900 shadow-2xs border border-slate-200/80"
+                        : "text-slate-600 hover:bg-slate-200/50"
+                    }`}
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <MessageSquare className="w-3.5 h-3.5 text-[#5C899D] shrink-0" />
+                      <span className="truncate">{thread.title}</span>
+                    </div>
+                    {threads.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={(e) => handleDeleteThread(thread.id, e)}
+                        title="Delete chat"
+                        className="opacity-0 group-hover:opacity-100 p-1 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="p-3 border-t border-slate-200/70">
+              <Link
+                href="/"
+                className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#5C899D] hover:underline"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" /> Back to Lily Estudio
+              </Link>
+            </div>
+          </aside>
         )}
 
-        <div className="p-5 sm:p-6 space-y-4 overflow-y-auto flex-1 text-xs sm:text-sm">
-          {messages.map((msg) => (
-            <div
-              key={msg.id}
-              className={`space-y-1 ${
-                msg.role === "user" ? "ml-10 sm:ml-20 text-right" : "mr-6 sm:mr-16 text-left"
-              }`}
-            >
-              <div
-                className={`inline-block text-left px-4 py-3 rounded-2xl whitespace-pre-wrap leading-relaxed ${
-                  msg.role === "user"
-                    ? "bg-[#74B49B] text-white font-medium shadow-2xs"
-                    : "bg-slate-50 border border-slate-200/80 text-slate-800"
-                }`}
-              >
-                {msg.content}
-              </div>
-              {msg.meta && (
-                <span className="block text-[10px] font-semibold text-slate-400 px-1">
-                  {msg.meta}
-                </span>
+        {/* Main Chatbot Column */}
+        <section className="flex-1 flex flex-col min-w-0 bg-white">
+          {/* Top Bar */}
+          <header className="px-4 sm:px-6 py-3.5 border-b border-slate-200/80 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              {!sidebarOpen && (
+                <button
+                  type="button"
+                  onClick={() => setSidebarOpen(true)}
+                  title="Show chats"
+                  className="p-2 rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-100 transition cursor-pointer"
+                >
+                  <PanelLeftOpen className="w-4 h-4" />
+                </button>
               )}
-            </div>
-          ))}
-
-          {loading && (
-            <div className="mr-16">
-              <div className="inline-flex items-center gap-2 px-4 py-3 rounded-2xl bg-slate-50 border border-slate-200/80 text-slate-500 text-xs">
-                <Loader2 className="w-4 h-4 animate-spin text-[#5C899D]" />
-                <span>Lily AI is thinking...</span>
+              <div className="flex items-center gap-2 min-w-0">
+                <Sparkles className="w-5 h-5 text-[#74B49B] shrink-0" />
+                <h1 className="text-base sm:text-lg font-extrabold tracking-tight text-slate-800 truncate">
+                  Lily AI
+                </h1>
               </div>
             </div>
-          )}
-          <div ref={bottomRef} />
-        </div>
 
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            void sendMessage(input);
-          }}
-          className="p-3.5 sm:p-4 bg-white border-t border-slate-200/80 flex items-center gap-2.5"
-        >
-          <input
-            type="text"
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-            placeholder="Ask a question, paste a problem, or request a study breakdown..."
-            disabled={loading}
-            className="flex-1 px-4 py-3 text-xs sm:text-sm rounded-2xl border border-slate-200 focus:outline-none focus:border-[#5C899D] disabled:bg-slate-50"
-          />
-          <button
-            type="submit"
-            disabled={loading || !input.trim()}
-            className="inline-flex items-center gap-1.5 px-5 py-3 rounded-2xl bg-[#74B49B] hover:bg-[#5f9c85] text-white text-xs sm:text-sm font-bold transition cursor-pointer disabled:opacity-50 shrink-0"
-          >
-            <Send className="w-4 h-4" />
-            <span>Ask</span>
-          </button>
-        </form>
-      </div>
+            <select
+              value={selectedModel}
+              onChange={(e) => setSelectedModel(e.target.value)}
+              aria-label="Select AI Engine"
+              className="px-3 py-1.5 rounded-xl border border-slate-200 bg-slate-50/80 text-xs font-semibold text-slate-700 focus:outline-none focus:border-[#5C899D]"
+            >
+              <option value="auto">Auto (Local First)</option>
+              <option value="local:lily-ai">Local · Lily AI</option>
+              <option value="local:llama3.1:8b">Local · llama3.1:8b</option>
+            </select>
+          </header>
 
-      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 px-1">
-        <span className="inline-flex items-center gap-1.5">
-          <BookOpen className="w-3.5 h-3.5 text-[#5C899D]" />
-          Tip: Add a subject name above to tailor explanations to your syllabus.
-        </span>
-        <Link href="/courses" className="font-bold text-[#5C899D] hover:underline">
-          Browse Course Library →
-        </Link>
+          {/* Messages Feed */}
+          <div className="flex-1 overflow-y-auto px-4 sm:px-8 py-6 space-y-6">
+            {messages.length <= 1 && (
+              <div className="max-w-3xl mx-auto pt-2 pb-4 space-y-4">
+                <div className="text-center space-y-1">
+                  <h2 className="text-xl sm:text-2xl font-extrabold tracking-tight text-slate-900">
+                    What can I help you with today?
+                  </h2>
+                  <p className="text-xs sm:text-sm text-slate-500">
+                    Ask questions, solve problems step-by-step, write code, or brainstorm ideas.
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  {STARTER_PROMPTS.map((prompt) => (
+                    <button
+                      key={prompt}
+                      type="button"
+                      onClick={() => void sendMessage(prompt)}
+                      className="text-left p-3.5 rounded-2xl bg-slate-50/80 hover:bg-[#74B49B]/10 border border-slate-200/80 hover:border-[#74B49B]/50 text-xs sm:text-[13px] font-medium text-slate-700 transition cursor-pointer"
+                    >
+                      {prompt}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div className="max-w-4xl mx-auto space-y-6">
+              {messages.map((msg, idx) => (
+                <div
+                  key={msg.id}
+                  className={`space-y-1.5 ${
+                    msg.role === "user" ? "text-right" : "text-left"
+                  }`}
+                >
+                  <div
+                    className={`inline-block text-left px-4 py-3.5 sm:px-5 sm:py-4 rounded-2xl text-[14.5px] sm:text-[15px] leading-[1.7] ${
+                      msg.role === "user"
+                        ? "max-w-[85%] sm:max-w-xl bg-[#74B49B] text-white font-medium shadow-2xs whitespace-pre-wrap"
+                        : msg.isError
+                        ? "max-w-3xl bg-amber-50 border border-amber-200 text-amber-900 font-medium"
+                        : "max-w-[72ch] bg-slate-50/90 border border-slate-200/80 text-slate-800"
+                    }`}
+                  >
+                    {msg.role === "user" ? (
+                      msg.content
+                    ) : msg.isError ? (
+                      <span>⚠️ {msg.content}</span>
+                    ) : (
+                      <FormattedMarkdown content={msg.content} />
+                    )}
+                  </div>
+
+                  {msg.role === "assistant" && !msg.isError && (
+                    <div className="flex flex-wrap items-center gap-3 px-1 text-[11px] font-medium text-slate-400">
+                      {msg.meta && <span>{msg.meta}</span>}
+                      <button
+                        type="button"
+                        onClick={() => void handleCopy(msg.id, msg.content)}
+                        className="inline-flex items-center gap-1 hover:text-slate-700 transition cursor-pointer"
+                      >
+                        {copiedId === msg.id ? (
+                          <>
+                            <Check className="w-3 h-3 text-[#74B49B]" /> Copied
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3 h-3" /> Copy
+                          </>
+                        )}
+                      </button>
+                      {msg.id !== "welcome" && (
+                        <button
+                          type="button"
+                          onClick={() => handleRegenerate(idx)}
+                          className="inline-flex items-center gap-1 hover:text-slate-700 transition cursor-pointer"
+                        >
+                          <RefreshCw className="w-3 h-3" /> Regenerate
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              ))}
+
+              {loading && (
+                <div className="text-left">
+                  <div className="inline-flex items-center gap-2.5 px-4 py-3 rounded-2xl bg-slate-50 border border-slate-200/80 text-slate-500 text-xs sm:text-sm">
+                    <Loader2 className="w-4 h-4 animate-spin text-[#5C899D]" />
+                    <span>Lily AI is thinking...</span>
+                  </div>
+                </div>
+              )}
+              <div ref={bottomRef} />
+            </div>
+          </div>
+
+          {/* Bottom Composer */}
+          <div className="p-3.5 sm:p-4 border-t border-slate-200/80 bg-white">
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void sendMessage(input);
+              }}
+              className="max-w-4xl mx-auto flex items-end gap-2.5"
+            >
+              <textarea
+                rows={1}
+                value={input}
+                onChange={(e) => setInput(e.target.value)}
+                onKeyDown={handleKeyDown}
+                placeholder="Ask anything... (Enter to send, Shift+Enter for new line)"
+                disabled={loading}
+                className="flex-1 px-4 py-3 text-sm rounded-2xl border border-slate-200 bg-slate-50/70 focus:bg-white focus:outline-none focus:border-[#5C899D] disabled:bg-slate-50 resize-y min-h-11.5 max-h-36 leading-snug"
+              />
+              <button
+                type="submit"
+                disabled={loading || !input.trim()}
+                className="h-11.5 inline-flex items-center gap-1.5 px-5 rounded-2xl bg-[#74B49B] hover:bg-[#5f9c85] text-white text-sm font-bold transition cursor-pointer disabled:opacity-50 shrink-0"
+              >
+                <Send className="w-4 h-4" />
+                <span>Ask</span>
+              </button>
+            </form>
+          </div>
+        </section>
       </div>
     </div>
   );
