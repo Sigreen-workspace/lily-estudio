@@ -3,8 +3,10 @@ import { NextRequest, NextResponse } from "next/server";
 // ============================================================================
 // CUSTOMIZATION MARKERS — Tunable Timeouts & Retry Settings
 // ============================================================================
-// Fast check for local tunnel: if laptop is OFF, fail over to cloud in 8s
-const LOCAL_CONNECT_TIMEOUT_MS = 8_000;
+// Fast health-check timeout when laptop is OFF (3s)
+const LOCAL_PING_TIMEOUT_MS = 3_000;
+// Full generation timeout when laptop is ON (allows cold-start model load)
+const LOCAL_GENERATION_TIMEOUT_MS = 30_000;
 // Cloud provider timeout per attempt
 const CLOUD_TIMEOUT_MS = 20_000;
 // Max retries when cloud provider returns 429 (Busy/Rate Limit) or 503
@@ -66,7 +68,7 @@ async function tryLocalLilyAi(options: {
   // 1. Primary Local: Open WebUI (includes Lily Estudio Knowledge + Qdrant RAG)
   if (options.openWebUiKey && options.openWebUiKey.trim().length > 0) {
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), LOCAL_CONNECT_TIMEOUT_MS);
+    const timeoutId = setTimeout(() => controller.abort(), LOCAL_GENERATION_TIMEOUT_MS);
     try {
       const res = await fetch(`${options.openWebUiUrl}/api/chat/completions`, {
         method: "POST",
@@ -109,43 +111,64 @@ async function tryLocalLilyAi(options: {
     }
   }
 
-  // 2. Secondary Local: Direct Ollama API (llama3.1:8b via Cloudflare Tunnel)
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), LOCAL_CONNECT_TIMEOUT_MS);
-  try {
-    const res = await fetch(`${options.ollamaUrl}/api/chat`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      signal: controller.signal,
-      body: JSON.stringify({
-        model: options.ollamaModel,
-        messages,
-        stream: false,
-        keep_alive: "15m",
-        options: {
-          num_ctx: 8192,
-          temperature: 0.4,
-        },
-      }),
-    });
+  // 2. Secondary Local: Direct Ollama API (fast 3s ping, then 30s generation)
+  const pingController = new AbortController();
+  const pingTimeout = setTimeout(() => pingController.abort(), LOCAL_PING_TIMEOUT_MS);
+  let ollamaReachable = false;
 
-    if (res.ok) {
-      const data = await res.json();
-      const content = data?.message?.content;
-      if (typeof content === "string" && content.trim()) {
-        return {
-          reply: content.trim(),
-          provider: "lily-ai-ollama",
-          model: options.ollamaModel,
-        };
-      }
-    } else {
-      console.error("Ollama non-OK status:", res.status);
+  try {
+    const pingRes = await fetch(`${options.ollamaUrl}/api/tags`, {
+      method: "GET",
+      signal: pingController.signal,
+    });
+    ollamaReachable = pingRes.ok;
+    if (!pingRes.ok) {
+      console.error("Ollama ping non-OK status:", pingRes.status);
     }
   } catch (err) {
-    console.error("Ollama local unreachable/timeout:", err);
+    console.error("Ollama ping failed (laptop likely OFF or tunnel down):", err);
   } finally {
-    clearTimeout(timeoutId);
+    clearTimeout(pingTimeout);
+  }
+
+  if (ollamaReachable) {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), LOCAL_GENERATION_TIMEOUT_MS);
+    try {
+      const res = await fetch(`${options.ollamaUrl}/api/chat`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: controller.signal,
+        body: JSON.stringify({
+          model: options.ollamaModel,
+          messages,
+          stream: false,
+          keep_alive: "30m",
+          options: {
+            num_ctx: 8192,
+            temperature: 0.4,
+          },
+        }),
+      });
+
+      if (res.ok) {
+        const data = await res.json();
+        const content = data?.message?.content;
+        if (typeof content === "string" && content.trim()) {
+          return {
+            reply: content.trim(),
+            provider: "lily-ai-ollama",
+            model: options.ollamaModel,
+          };
+        }
+      } else {
+        console.error("Ollama non-OK status:", res.status, await res.text());
+      }
+    } catch (err) {
+      console.error("Ollama local generation error:", err);
+    } finally {
+      clearTimeout(timeoutId);
+    }
   }
 
   return null;
@@ -203,6 +226,8 @@ async function tryGemini(
             .join("")
             .trim() || "";
         if (text) return text;
+      } else {
+        console.error("Gemini non-OK status:", res.status, await res.text());
       }
 
       if (res.status === 503 || res.status === 429) {
@@ -211,7 +236,8 @@ async function tryGemini(
       }
 
       break;
-    } catch {
+    } catch (err) {
+      console.error("Gemini request error:", err);
       if (attempt < CLOUD_MAX_RETRIES) {
         await sleep(600 * attempt);
         continue;
@@ -270,6 +296,13 @@ async function tryOpenAiCompatibleProvider(options: {
         if (typeof content === "string" && content.trim()) {
           return content.trim();
         }
+      } else {
+        console.error(
+          "Cloud provider non-OK status:",
+          options.url,
+          res.status,
+          await res.text()
+        );
       }
 
       // Retry automatically when provider is temporarily busy (429 / 503)
@@ -279,7 +312,8 @@ async function tryOpenAiCompatibleProvider(options: {
       }
 
       break;
-    } catch {
+    } catch (err) {
+      console.error("Cloud provider request error:", options.url, err);
       if (attempt < CLOUD_MAX_RETRIES) {
         await sleep(600 * attempt);
         continue;
@@ -346,7 +380,10 @@ export async function POST(req: NextRequest) {
       });
 
     const runGroq = async (modelName: string = groqModel) => {
-      if (!groqKey) return null;
+      if (!groqKey) {
+        console.error("GROQ_API_KEY is missing in environment variables.");
+        return null;
+      }
       const reply = await tryOpenAiCompatibleProvider({
         url: "https://api.groq.com/openai/v1/chat/completions",
         apiKey: groqKey,
