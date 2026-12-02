@@ -15,6 +15,7 @@ import {
   Trash2,
   PanelLeftOpen,
   PanelLeftClose,
+  X,
 } from "lucide-react";
 
 // ============================================================================
@@ -107,7 +108,7 @@ function renderInlineFormatting(text: string): React.ReactNode[] {
       return (
         <code
           key={idx}
-          className="rounded-md bg-slate-200/75 px-1.5 py-0.5 font-mono text-[13px] text-slate-900"
+          className="rounded-md bg-slate-200/75 px-1.5 py-0.5 font-mono text-[12.5px] sm:text-[13px] text-slate-900 break-words"
         >
           {token.slice(1, -1)}
         </code>
@@ -163,7 +164,7 @@ function FormattedMarkdown({ content }: { content: string }) {
       elements.push(
         <pre
           key={`code-${i}`}
-          className="my-3 overflow-x-auto rounded-xl bg-slate-900 p-3.5 font-mono text-[13px] leading-relaxed text-slate-100"
+          className="my-3 max-w-full overflow-x-auto rounded-xl bg-slate-900 p-3 sm:p-3.5 font-mono text-xs sm:text-[13px] leading-relaxed text-slate-100"
         >
           <code>{codeLines.join("\n")}</code>
         </pre>
@@ -183,10 +184,10 @@ function FormattedMarkdown({ content }: { content: string }) {
       const headingText = headingMatch[2];
       const headingClass =
         level === 1
-          ? "mt-4 mb-2 first:mt-0 text-lg font-bold tracking-tight text-slate-900"
+          ? "mt-4 mb-2 first:mt-0 text-base sm:text-lg font-bold tracking-tight text-slate-900"
           : level === 2
-          ? "mt-4 mb-1.5 first:mt-0 text-base font-bold tracking-tight text-slate-900"
-          : "mt-3 mb-1 first:mt-0 text-[15px] font-bold text-slate-900";
+          ? "mt-4 mb-1.5 first:mt-0 text-[15px] sm:text-base font-bold tracking-tight text-slate-900"
+          : "mt-3 mb-1 first:mt-0 text-sm sm:text-[15px] font-bold text-slate-900";
       elements.push(
         <h3 key={`h-${i}`} className={headingClass}>
           {renderInlineFormatting(headingText)}
@@ -200,7 +201,7 @@ function FormattedMarkdown({ content }: { content: string }) {
       elements.push(
         <p
           key={`bh-${i}`}
-          className="mt-3.5 mb-1.5 first:mt-0 text-[15px] font-bold text-slate-900"
+          className="mt-3.5 mb-1.5 first:mt-0 text-sm sm:text-[15px] font-bold text-slate-900"
         >
           {renderInlineFormatting(trimmed.replace(/\*\*/g, ""))}
         </p>
@@ -259,7 +260,7 @@ function FormattedMarkdown({ content }: { content: string }) {
     i++;
   }
 
-  return <div className="space-y-0.5">{elements}</div>;
+  return <div className="space-y-0.5 break-words">{elements}</div>;
 }
 
 export default function MentorAiPage() {
@@ -277,7 +278,10 @@ export default function MentorAiPage() {
   const [selectedModel, setSelectedModel] = useState("auto");
   const [loading, setLoading] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
-  const [sidebarOpen, setSidebarOpen] = useState(true);
+  // Closed by default on mobile (<768px), open by default on tablet/desktop
+  const [desktopSidebarOpen, setDesktopSidebarOpen] = useState(true);
+  const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
+
   const idCounterRef = useRef(1);
   const bottomRef = useRef<HTMLDivElement | null>(null);
 
@@ -327,6 +331,13 @@ export default function MentorAiPage() {
     setThreads((prev) => [fresh, ...prev]);
     setActiveThreadId(fresh.id);
     setInput("");
+    setMobileDrawerOpen(false);
+  };
+
+  const handleSelectThread = (threadId: string) => {
+    if (loading) return;
+    setActiveThreadId(threadId);
+    setMobileDrawerOpen(false);
   };
 
   const handleDeleteThread = (threadId: string, e: React.MouseEvent) => {
@@ -473,119 +484,168 @@ export default function MentorAiPage() {
     }
   };
 
+  const sidebarContent = (isMobile: boolean) => (
+    <div className="flex flex-col h-full bg-slate-50/95">
+      <div className="p-3.5 border-b border-slate-200/80 flex items-center justify-between gap-2">
+        <button
+          type="button"
+          onClick={handleNewChat}
+          className="flex-1 min-h-10 inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#74B49B] hover:bg-[#5f9c85] text-white text-xs sm:text-sm font-bold transition cursor-pointer"
+        >
+          <Plus className="w-4 h-4" /> New Chat
+        </button>
+        <button
+          type="button"
+          onClick={() =>
+            isMobile ? setMobileDrawerOpen(false) : setDesktopSidebarOpen(false)
+          }
+          title={isMobile ? "Close menu" : "Hide sidebar"}
+          className="min-h-10 min-w-10 inline-flex items-center justify-center rounded-xl text-slate-500 hover:bg-slate-200/70 transition cursor-pointer"
+        >
+          {isMobile ? (
+            <X className="w-4 h-4" />
+          ) : (
+            <PanelLeftClose className="w-4 h-4" />
+          )}
+        </button>
+      </div>
+
+      <div className="flex-1 overflow-y-auto p-2.5 space-y-1">
+        {threads.map((thread) => {
+          const isActive = thread.id === effectiveThreadId;
+          return (
+            <div
+              key={thread.id}
+              onClick={() => handleSelectThread(thread.id)}
+              role="button"
+              tabIndex={0}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") handleSelectThread(thread.id);
+              }}
+              className={`group flex items-center justify-between gap-2 px-3 py-2.5 min-h-10 rounded-xl text-xs sm:text-[13px] font-medium transition cursor-pointer ${
+                isActive
+                  ? "bg-white text-slate-900 shadow-2xs border border-slate-200/80"
+                  : "text-slate-600 hover:bg-slate-200/50"
+              }`}
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <MessageSquare className="w-3.5 h-3.5 text-[#5C899D] shrink-0" />
+                <span className="truncate">{thread.title}</span>
+              </div>
+              {threads.length > 1 && (
+                <button
+                  type="button"
+                  onClick={(e) => handleDeleteThread(thread.id, e)}
+                  title="Delete chat"
+                  className="opacity-100 md:opacity-0 md:group-hover:opacity-100 p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+          );
+        })}
+      </div>
+
+      <div className="p-3.5 border-t border-slate-200/80">
+        <Link
+          href="/"
+          className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#5C899D] hover:underline"
+        >
+          <ArrowLeft className="w-3.5 h-3.5" /> Back to Lily Estudio
+        </Link>
+      </div>
+    </div>
+  );
+
   return (
-    <div className="w-full max-w-7xl mx-auto px-2 sm:px-6 lg:px-8 py-3 sm:py-4 flex-1 flex flex-col">
-      <div className="bg-white rounded-3xl border border-slate-200/80 shadow-xs overflow-hidden flex flex-1 min-h-140 h-[calc(100vh-5.75rem)]">
-        {/* Left Sidebar — Chat History & New Chat */}
-        {sidebarOpen && (
-          <aside className="w-64 sm:w-72 shrink-0 border-r border-slate-200/80 bg-slate-50/70 flex flex-col">
-            <div className="p-3.5 border-b border-slate-200/70 flex items-center justify-between gap-2">
-              <button
-                type="button"
-                onClick={handleNewChat}
-                className="flex-1 inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#74B49B] hover:bg-[#5f9c85] text-white text-xs sm:text-sm font-bold transition cursor-pointer"
-              >
-                <Plus className="w-4 h-4" /> New Chat
-              </button>
-              <button
-                type="button"
-                onClick={() => setSidebarOpen(false)}
-                title="Hide sidebar"
-                className="p-2 rounded-xl text-slate-500 hover:bg-slate-200/70 transition cursor-pointer"
-              >
-                <PanelLeftClose className="w-4 h-4" />
-              </button>
-            </div>
+    <div className="w-full max-w-7xl mx-auto px-0 sm:px-4 md:px-6 lg:px-8 py-0 sm:py-3 md:py-4 flex-1 flex flex-col">
+      <div className="relative bg-white sm:rounded-3xl border-y sm:border border-slate-200/80 shadow-xs overflow-hidden flex flex-1 h-[calc(100dvh-4.25rem)] sm:h-[calc(100dvh-5.5rem)]">
+        {/* Mobile Slide-Over Drawer */}
+        {mobileDrawerOpen && (
+          <div className="fixed inset-0 z-50 flex md:hidden">
+            <div
+              className="fixed inset-0 bg-slate-900/40 backdrop-blur-[1px]"
+              onClick={() => setMobileDrawerOpen(false)}
+            />
+            <aside className="relative z-10 w-72 max-w-[82vw] h-full shadow-xl border-r border-slate-200">
+              {sidebarContent(true)}
+            </aside>
+          </div>
+        )}
 
-            <div className="flex-1 overflow-y-auto p-2.5 space-y-1">
-              {threads.map((thread) => {
-                const isActive = thread.id === effectiveThreadId;
-                return (
-                  <div
-                    key={thread.id}
-                    onClick={() => !loading && setActiveThreadId(thread.id)}
-                    role="button"
-                    tabIndex={0}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" && !loading) setActiveThreadId(thread.id);
-                    }}
-                    className={`group flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl text-xs sm:text-[13px] font-medium transition cursor-pointer ${
-                      isActive
-                        ? "bg-white text-slate-900 shadow-2xs border border-slate-200/80"
-                        : "text-slate-600 hover:bg-slate-200/50"
-                    }`}
-                  >
-                    <div className="flex items-center gap-2 min-w-0">
-                      <MessageSquare className="w-3.5 h-3.5 text-[#5C899D] shrink-0" />
-                      <span className="truncate">{thread.title}</span>
-                    </div>
-                    {threads.length > 1 && (
-                      <button
-                        type="button"
-                        onClick={(e) => handleDeleteThread(thread.id, e)}
-                        title="Delete chat"
-                        className="opacity-0 group-hover:opacity-100 p-1 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition cursor-pointer"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-
-            <div className="p-3 border-t border-slate-200/70">
-              <Link
-                href="/"
-                className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#5C899D] hover:underline"
-              >
-                <ArrowLeft className="w-3.5 h-3.5" /> Back to Lily Estudio
-              </Link>
-            </div>
+        {/* Tablet & Desktop Persistent Sidebar */}
+        {desktopSidebarOpen && (
+          <aside className="hidden md:flex w-64 lg:w-72 shrink-0 border-r border-slate-200/80 flex-col">
+            {sidebarContent(false)}
           </aside>
         )}
 
         {/* Main Chatbot Column */}
         <section className="flex-1 flex flex-col min-w-0 bg-white">
-          {/* Top Bar */}
-          <header className="px-4 sm:px-6 py-3.5 border-b border-slate-200/80 flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5 min-w-0">
-              {!sidebarOpen && (
+          {/* Responsive Top Bar */}
+          <header className="px-3 sm:px-6 py-2.5 sm:py-3.5 border-b border-slate-200/80 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              {/* Mobile Drawer Toggle */}
+              <button
+                type="button"
+                onClick={() => setMobileDrawerOpen(true)}
+                title="Open chats"
+                className="md:hidden min-h-9.5 min-w-9.5 inline-flex items-center justify-center rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-100 transition cursor-pointer"
+              >
+                <PanelLeftOpen className="w-4 h-4" />
+              </button>
+
+              {/* Desktop Sidebar Toggle */}
+              {!desktopSidebarOpen && (
                 <button
                   type="button"
-                  onClick={() => setSidebarOpen(true)}
+                  onClick={() => setDesktopSidebarOpen(true)}
                   title="Show chats"
-                  className="p-2 rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-100 transition cursor-pointer"
+                  className="hidden md:inline-flex min-h-9.5 min-w-9.5 items-center justify-center rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-100 transition cursor-pointer"
                 >
                   <PanelLeftOpen className="w-4 h-4" />
                 </button>
               )}
-              <div className="flex items-center gap-2 min-w-0">
-                <Sparkles className="w-5 h-5 text-[#74B49B] shrink-0" />
-                <h1 className="text-base sm:text-lg font-extrabold tracking-tight text-slate-800 truncate">
+
+              <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
+                <Sparkles className="w-4 h-4 sm:w-5 sm:h-5 text-[#74B49B] shrink-0" />
+                <h1 className="text-sm sm:text-lg font-extrabold tracking-tight text-slate-800 truncate">
                   Lily AI
                 </h1>
               </div>
             </div>
 
-            <select
-              value={selectedModel}
-              onChange={(e) => setSelectedModel(e.target.value)}
-              aria-label="Select AI Engine"
-              className="px-3 py-1.5 rounded-xl border border-slate-200 bg-slate-50/80 text-xs font-semibold text-slate-700 focus:outline-none focus:border-[#5C899D]"
-            >
-              <option value="auto">Auto (Local First)</option>
-              <option value="local:lily-ai">Local · Lily AI</option>
-              <option value="local:llama3.1:8b">Local · llama3.1:8b</option>
-            </select>
+            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+              {/* Quick New Chat icon on mobile header */}
+              <button
+                type="button"
+                onClick={handleNewChat}
+                title="New chat"
+                className="md:hidden min-h-9 min-w-9 inline-flex items-center justify-center rounded-xl border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 transition cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+              </button>
+
+              <select
+                value={selectedModel}
+                onChange={(e) => setSelectedModel(e.target.value)}
+                aria-label="Select AI Engine"
+                className="max-w-36 sm:max-w-none px-2.5 sm:px-3 py-1.5 min-h-9 rounded-xl border border-slate-200 bg-slate-50/80 text-[11px] sm:text-xs font-semibold text-slate-700 focus:outline-none focus:border-[#5C899D] truncate"
+              >
+                <option value="auto">Auto (Local First)</option>
+                <option value="local:lily-ai">Local · Lily AI</option>
+                <option value="local:llama3.1:8b">Local · llama3.1:8b</option>
+              </select>
+            </div>
           </header>
 
           {/* Messages Feed */}
-          <div className="flex-1 overflow-y-auto px-4 sm:px-8 py-6 space-y-6">
+          <div className="flex-1 overflow-y-auto px-3 sm:px-6 md:px-8 py-4 sm:py-6 space-y-5 sm:space-y-6">
             {messages.length <= 1 && (
-              <div className="max-w-3xl mx-auto pt-2 pb-4 space-y-4">
-                <div className="text-center space-y-1">
-                  <h2 className="text-xl sm:text-2xl font-extrabold tracking-tight text-slate-900">
+              <div className="max-w-3xl mx-auto pt-1 sm:pt-2 pb-3 sm:pb-4 space-y-3 sm:space-y-4">
+                <div className="text-center space-y-1 px-2">
+                  <h2 className="text-lg sm:text-2xl font-extrabold tracking-tight text-slate-900">
                     What can I help you with today?
                   </h2>
                   <p className="text-xs sm:text-sm text-slate-500">
@@ -593,13 +653,13 @@ export default function MentorAiPage() {
                   </p>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 sm:gap-2.5">
                   {STARTER_PROMPTS.map((prompt) => (
                     <button
                       key={prompt}
                       type="button"
                       onClick={() => void sendMessage(prompt)}
-                      className="text-left p-3.5 rounded-2xl bg-slate-50/80 hover:bg-[#74B49B]/10 border border-slate-200/80 hover:border-[#74B49B]/50 text-xs sm:text-[13px] font-medium text-slate-700 transition cursor-pointer"
+                      className="text-left p-3 sm:p-3.5 rounded-2xl bg-slate-50/80 hover:bg-[#74B49B]/10 border border-slate-200/80 hover:border-[#74B49B]/50 text-xs sm:text-[13px] font-medium text-slate-700 transition cursor-pointer"
                     >
                       {prompt}
                     </button>
@@ -608,7 +668,7 @@ export default function MentorAiPage() {
               </div>
             )}
 
-            <div className="max-w-4xl mx-auto space-y-6">
+            <div className="max-w-4xl mx-auto space-y-5 sm:space-y-6">
               {messages.map((msg, idx) => (
                 <div
                   key={msg.id}
@@ -617,12 +677,12 @@ export default function MentorAiPage() {
                   }`}
                 >
                   <div
-                    className={`inline-block text-left px-4 py-3.5 sm:px-5 sm:py-4 rounded-2xl text-[14.5px] sm:text-[15px] leading-[1.7] ${
+                    className={`inline-block text-left px-3.5 py-3 sm:px-5 sm:py-4 rounded-2xl text-sm sm:text-[15px] leading-[1.68] sm:leading-[1.7] ${
                       msg.role === "user"
-                        ? "max-w-[85%] sm:max-w-xl bg-[#74B49B] text-white font-medium shadow-2xs whitespace-pre-wrap"
+                        ? "max-w-[90%] sm:max-w-[80%] md:max-w-xl bg-[#74B49B] text-white font-medium shadow-2xs whitespace-pre-wrap break-words"
                         : msg.isError
-                        ? "max-w-3xl bg-amber-50 border border-amber-200 text-amber-900 font-medium"
-                        : "max-w-[72ch] bg-slate-50/90 border border-slate-200/80 text-slate-800"
+                        ? "max-w-full sm:max-w-3xl bg-amber-50 border border-amber-200 text-amber-900 font-medium"
+                        : "max-w-full sm:max-w-[72ch] bg-slate-50/90 border border-slate-200/80 text-slate-800"
                     }`}
                   >
                     {msg.role === "user" ? (
@@ -640,7 +700,7 @@ export default function MentorAiPage() {
                       <button
                         type="button"
                         onClick={() => void handleCopy(msg.id, msg.content)}
-                        className="inline-flex items-center gap-1 hover:text-slate-700 transition cursor-pointer"
+                        className="inline-flex items-center gap-1 py-0.5 hover:text-slate-700 transition cursor-pointer"
                       >
                         {copiedId === msg.id ? (
                           <>
@@ -656,7 +716,7 @@ export default function MentorAiPage() {
                         <button
                           type="button"
                           onClick={() => handleRegenerate(idx)}
-                          className="inline-flex items-center gap-1 hover:text-slate-700 transition cursor-pointer"
+                          className="inline-flex items-center gap-1 py-0.5 hover:text-slate-700 transition cursor-pointer"
                         >
                           <RefreshCw className="w-3 h-3" /> Regenerate
                         </button>
@@ -678,31 +738,32 @@ export default function MentorAiPage() {
             </div>
           </div>
 
-          {/* Bottom Composer */}
-          <div className="p-3.5 sm:p-4 border-t border-slate-200/80 bg-white">
+          {/* Responsive Bottom Composer */}
+          <div className="p-2.5 sm:p-4 border-t border-slate-200/80 bg-white">
             <form
               onSubmit={(e) => {
                 e.preventDefault();
                 void sendMessage(input);
               }}
-              className="max-w-4xl mx-auto flex items-end gap-2.5"
+              className="max-w-4xl mx-auto flex items-end gap-2 sm:gap-2.5"
             >
               <textarea
                 rows={1}
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
                 onKeyDown={handleKeyDown}
-                placeholder="Ask anything... (Enter to send, Shift+Enter for new line)"
+                placeholder="Ask anything..."
                 disabled={loading}
-                className="flex-1 px-4 py-3 text-sm rounded-2xl border border-slate-200 bg-slate-50/70 focus:bg-white focus:outline-none focus:border-[#5C899D] disabled:bg-slate-50 resize-y min-h-11.5 max-h-36 leading-snug"
+                className="flex-1 px-3.5 sm:px-4 py-2.5 sm:py-3 text-base sm:text-sm rounded-2xl border border-slate-200 bg-slate-50/70 focus:bg-white focus:outline-none focus:border-[#5C899D] disabled:bg-slate-50 resize-y min-h-11 max-h-36 leading-snug"
               />
               <button
                 type="submit"
                 disabled={loading || !input.trim()}
-                className="h-11.5 inline-flex items-center gap-1.5 px-5 rounded-2xl bg-[#74B49B] hover:bg-[#5f9c85] text-white text-sm font-bold transition cursor-pointer disabled:opacity-50 shrink-0"
+                aria-label="Send message"
+                className="h-11 inline-flex items-center justify-center gap-1.5 px-3.5 sm:px-5 rounded-2xl bg-[#74B49B] hover:bg-[#5f9c85] text-white text-sm font-bold transition cursor-pointer disabled:opacity-50 shrink-0"
               >
                 <Send className="w-4 h-4" />
-                <span>Ask</span>
+                <span className="hidden sm:inline">Ask</span>
               </button>
             </form>
           </div>
