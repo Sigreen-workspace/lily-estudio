@@ -1,5 +1,16 @@
 import { NextRequest, NextResponse } from "next/server";
 
+// ============================================================================
+// CUSTOMIZATION MARKERS — Tunable Timeouts & Retry Settings
+// ============================================================================
+// Fast check for local tunnel: if laptop is OFF, fail over to cloud in 8s
+const LOCAL_CONNECT_TIMEOUT_MS = 8_000;
+// Cloud provider timeout per attempt
+const CLOUD_TIMEOUT_MS = 20_000;
+// Max retries when cloud provider returns 429 (Busy/Rate Limit) or 503
+const CLOUD_MAX_RETRIES = 2;
+// ============================================================================
+
 interface ChatTurn {
   role: "user" | "assistant";
   content: string;
@@ -15,8 +26,6 @@ interface MentorRequestBody {
     track?: string;
   };
 }
-
-const LOCAL_TIMEOUT_MS = 180_000;
 
 function sleep(ms: number) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -54,12 +63,11 @@ async function tryLocalLilyAi(options: {
     { role: "user", content: options.promptText },
   ];
 
-  // 1. Primary: Local Open WebUI (includes Lily Estudio Knowledge + Qdrant RAG)
+  // 1. Primary Local: Open WebUI (includes Lily Estudio Knowledge + Qdrant RAG)
   if (options.openWebUiKey && options.openWebUiKey.trim().length > 0) {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), LOCAL_CONNECT_TIMEOUT_MS);
     try {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), LOCAL_TIMEOUT_MS);
-
       const res = await fetch(`${options.openWebUiUrl}/api/chat/completions`, {
         method: "POST",
         headers: {
@@ -77,7 +85,6 @@ async function tryLocalLilyAi(options: {
           },
         }),
       });
-      clearTimeout(timeoutId);
 
       if (res.ok) {
         const contentType = res.headers.get("content-type") || "";
@@ -96,15 +103,16 @@ async function tryLocalLilyAi(options: {
         console.error("Open WebUI non-OK status:", res.status);
       }
     } catch (err) {
-      console.error("Open WebUI local error:", err);
+      console.error("Open WebUI local unreachable/timeout:", err);
+    } finally {
+      clearTimeout(timeoutId);
     }
   }
 
-  // 2. Secondary Local: Direct Ollama API (llama3.1:8b)
+  // 2. Secondary Local: Direct Ollama API (llama3.1:8b via Cloudflare Tunnel)
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), LOCAL_CONNECT_TIMEOUT_MS);
   try {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), LOCAL_TIMEOUT_MS);
-
     const res = await fetch(`${options.ollamaUrl}/api/chat`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -120,7 +128,6 @@ async function tryLocalLilyAi(options: {
         },
       }),
     });
-    clearTimeout(timeoutId);
 
     if (res.ok) {
       const data = await res.json();
@@ -133,10 +140,12 @@ async function tryLocalLilyAi(options: {
         };
       }
     } else {
-      console.error("Ollama non-OK status:", res.status, await res.text());
+      console.error("Ollama non-OK status:", res.status);
     }
   } catch (err) {
-    console.error("Ollama local error:", err);
+    console.error("Ollama local unreachable/timeout:", err);
+  } finally {
+    clearTimeout(timeoutId);
   }
 
   return null;
@@ -172,32 +181,44 @@ async function tryGemini(
     },
   });
 
-  for (let attempt = 1; attempt <= 2; attempt++) {
-    const res = await fetch(endpoint, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "x-goog-api-key": apiKey,
-      },
-      body: payload,
-    });
+  for (let attempt = 1; attempt <= CLOUD_MAX_RETRIES; attempt++) {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), CLOUD_TIMEOUT_MS);
+    try {
+      const res = await fetch(endpoint, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-goog-api-key": apiKey,
+        },
+        signal: controller.signal,
+        body: payload,
+      });
 
-    if (res.ok) {
-      const data = await res.json();
-      const text: string =
-        data?.candidates?.[0]?.content?.parts
-          ?.map((part: { text?: string }) => part.text || "")
-          .join("")
-          .trim() || "";
-      if (text) return text;
+      if (res.ok) {
+        const data = await res.json();
+        const text: string =
+          data?.candidates?.[0]?.content?.parts
+            ?.map((part: { text?: string }) => part.text || "")
+            .join("")
+            .trim() || "";
+        if (text) return text;
+      }
+
+      if (res.status === 503 || res.status === 429) {
+        await sleep(600 * attempt);
+        continue;
+      }
+
+      break;
+    } catch {
+      if (attempt < CLOUD_MAX_RETRIES) {
+        await sleep(600 * attempt);
+        continue;
+      }
+    } finally {
+      clearTimeout(timeoutId);
     }
-
-    if (res.status === 503 || res.status === 429) {
-      await sleep(500 * attempt);
-      continue;
-    }
-
-    break;
   }
 
   return null;
@@ -221,27 +242,51 @@ async function tryOpenAiCompatibleProvider(options: {
     { role: "user", content: options.promptText },
   ];
 
-  const res = await fetch(options.url, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${options.apiKey}`,
-      ...(options.extraHeaders || {}),
-    },
-    body: JSON.stringify({
-      model: options.model,
-      messages,
-      temperature: 0.4,
-      max_tokens: 1024,
-    }),
+  const body = JSON.stringify({
+    model: options.model,
+    messages,
+    temperature: 0.4,
+    max_tokens: 1024,
   });
 
-  if (!res.ok) return null;
+  for (let attempt = 1; attempt <= CLOUD_MAX_RETRIES; attempt++) {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), CLOUD_TIMEOUT_MS);
+    try {
+      const res = await fetch(options.url, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${options.apiKey}`,
+          ...(options.extraHeaders || {}),
+        },
+        signal: controller.signal,
+        body,
+      });
 
-  const data = await res.json();
-  const content = data?.choices?.[0]?.message?.content;
-  if (typeof content === "string" && content.trim()) {
-    return content.trim();
+      if (res.ok) {
+        const data = await res.json();
+        const content = data?.choices?.[0]?.message?.content;
+        if (typeof content === "string" && content.trim()) {
+          return content.trim();
+        }
+      }
+
+      // Retry automatically when provider is temporarily busy (429 / 503)
+      if (res.status === 429 || res.status === 503) {
+        await sleep(600 * attempt);
+        continue;
+      }
+
+      break;
+    } catch {
+      if (attempt < CLOUD_MAX_RETRIES) {
+        await sleep(600 * attempt);
+        continue;
+      }
+    } finally {
+      clearTimeout(timeoutId);
+    }
   }
 
   return null;
@@ -275,7 +320,7 @@ export async function POST(req: NextRequest) {
     const ollamaModel = process.env.OLLAMA_MODEL || "llama3.1:8b";
     const localOnly = process.env.LILY_AI_LOCAL_ONLY === "true";
 
-    // Cloud providers (24/7 hosted inference on Vercel)
+    // Cloud fallback providers (24/7 uptime when laptop is OFF)
     const groqKey = process.env.GROQ_API_KEY;
     const groqModel = process.env.GROQ_MODEL || "llama-3.1-8b-instant";
     const geminiKey = process.env.GEMINI_API_KEY;
@@ -361,7 +406,7 @@ export async function POST(req: NextRequest) {
       if (primary) return NextResponse.json(primary);
     }
 
-    // 1. Default Auto: Local Lily AI when running locally (or when a public tunnel URL is set)
+    // 1. LOCAL FIRST: Try HP Victus Lily AI (Open WebUI / Ollama) first
     const autoLocal = isHostedWithoutTunnel ? null : await runLocal();
     if (autoLocal) return NextResponse.json(autoLocal);
 
@@ -375,11 +420,10 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // 2. Primary 24/7 Cloud Llama 3.1 8B (Groq) when hosted on Vercel
+    // 2. CLOUD FALLBACK CHAIN (24/7 when laptop is OFF or busy)
     const autoGroq = await runGroq(groqModel);
     if (autoGroq) return NextResponse.json(autoGroq);
 
-    // 3. Secondary Cloud Backups
     const autoGemini = await runGemini(defaultGeminiModel);
     if (autoGemini) return NextResponse.json(autoGemini);
 
@@ -389,7 +433,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json(
       {
         error:
-          "Lily AI is currently unavailable. Ensure local Docker/Ollama is running or check backup API keys.",
+          "Lily AI is temporarily busy across local and backup servers. Please try again in a few seconds.",
       },
       { status: 503 }
     );
