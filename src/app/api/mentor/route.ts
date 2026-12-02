@@ -1,16 +1,20 @@
 import { NextRequest, NextResponse } from "next/server";
 
 // ============================================================================
-// CUSTOMIZATION MARKERS — Tunable Timeouts & Retry Settings
+// CUSTOMIZATION MARKERS — Tunable Timeouts, Context & Retry Settings
 // ============================================================================
 // Fast health-check timeout when laptop is OFF (3s)
 const LOCAL_PING_TIMEOUT_MS = 3_000;
 // Full generation timeout when laptop is ON (allows cold-start model load)
-const LOCAL_GENERATION_TIMEOUT_MS = 30_000;
+const LOCAL_GENERATION_TIMEOUT_MS = 60_000;
+// Context window size for local Ollama/WebUI (4096 keeps VRAM fast & stable)
+const LOCAL_NUM_CTX = 4096;
 // Cloud provider timeout per attempt
 const CLOUD_TIMEOUT_MS = 20_000;
 // Max retries when cloud provider returns 429 (Busy/Rate Limit) or 503
 const CLOUD_MAX_RETRIES = 2;
+// Default active Groq model fallback if GROQ_MODEL is unset or returns 404
+const DEFAULT_GROQ_MODEL = "openai/gpt-oss-120b";
 // ============================================================================
 
 interface ChatTurn {
@@ -82,7 +86,7 @@ async function tryLocalLilyAi(options: {
           messages,
           stream: false,
           options: {
-            num_ctx: 8192,
+            num_ctx: LOCAL_NUM_CTX,
             temperature: 0.4,
           },
         }),
@@ -111,7 +115,7 @@ async function tryLocalLilyAi(options: {
     }
   }
 
-  // 2. Secondary Local: Direct Ollama API (fast 3s ping, then 30s generation)
+  // 2. Secondary Local: Direct Ollama API (fast 3s ping, then full generation timeout)
   const pingController = new AbortController();
   const pingTimeout = setTimeout(() => pingController.abort(), LOCAL_PING_TIMEOUT_MS);
   let ollamaReachable = false;
@@ -123,7 +127,7 @@ async function tryLocalLilyAi(options: {
     });
     ollamaReachable = pingRes.ok;
     if (!pingRes.ok) {
-      console.error("Ollama ping non-OK status:", pingRes.status);
+      console.error("Ollama ping non-OK status:", resStatusSafe(pingRes.status));
     }
   } catch (err) {
     console.error("Ollama ping failed (laptop likely OFF or tunnel down):", err);
@@ -145,7 +149,7 @@ async function tryLocalLilyAi(options: {
           stream: false,
           keep_alive: "30m",
           options: {
-            num_ctx: 8192,
+            num_ctx: LOCAL_NUM_CTX,
             temperature: 0.4,
           },
         }),
@@ -172,6 +176,10 @@ async function tryLocalLilyAi(options: {
   }
 
   return null;
+}
+
+function resStatusSafe(status: number) {
+  return Number.isFinite(status) ? status : 0;
 }
 
 async function tryGemini(
@@ -258,7 +266,7 @@ async function tryOpenAiCompatibleProvider(options: {
   recentHistory: ChatTurn[];
   promptText: string;
   extraHeaders?: Record<string, string>;
-}): Promise<string | null> {
+}): Promise<{ reply: string; status: number } | null> {
   const messages = [
     { role: "system", content: options.systemInstruction },
     ...options.recentHistory.map((turn) => ({
@@ -275,6 +283,8 @@ async function tryOpenAiCompatibleProvider(options: {
     max_tokens: 1024,
   });
 
+  let lastStatus = 0;
+
   for (let attempt = 1; attempt <= CLOUD_MAX_RETRIES; attempt++) {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), CLOUD_TIMEOUT_MS);
@@ -290,11 +300,13 @@ async function tryOpenAiCompatibleProvider(options: {
         body,
       });
 
+      lastStatus = res.status;
+
       if (res.ok) {
         const data = await res.json();
         const content = data?.choices?.[0]?.message?.content;
         if (typeof content === "string" && content.trim()) {
-          return content.trim();
+          return { reply: content.trim(), status: res.status };
         }
       } else {
         console.error(
@@ -323,7 +335,7 @@ async function tryOpenAiCompatibleProvider(options: {
     }
   }
 
-  return null;
+  return lastStatus ? { reply: "", status: lastStatus } : null;
 }
 
 export async function POST(req: NextRequest) {
@@ -356,7 +368,7 @@ export async function POST(req: NextRequest) {
 
     // Cloud fallback providers (24/7 uptime when laptop is OFF)
     const groqKey = process.env.GROQ_API_KEY;
-    const groqModel = process.env.GROQ_MODEL || "llama-3.1-8b-instant";
+    const groqModel = process.env.GROQ_MODEL || DEFAULT_GROQ_MODEL;
     const geminiKey = process.env.GEMINI_API_KEY;
     const defaultGeminiModel = process.env.GEMINI_MODEL || "gemini-2.5-flash";
     const openRouterKey = process.env.OPENROUTER_API_KEY;
@@ -384,7 +396,8 @@ export async function POST(req: NextRequest) {
         console.error("GROQ_API_KEY is missing in environment variables.");
         return null;
       }
-      const reply = await tryOpenAiCompatibleProvider({
+
+      const firstAttempt = await tryOpenAiCompatibleProvider({
         url: "https://api.groq.com/openai/v1/chat/completions",
         apiKey: groqKey,
         model: modelName,
@@ -392,7 +405,31 @@ export async function POST(req: NextRequest) {
         recentHistory,
         promptText,
       });
-      return reply ? { reply, provider: "groq", model: modelName } : null;
+
+      if (firstAttempt?.reply) {
+        return { reply: firstAttempt.reply, provider: "groq", model: modelName };
+      }
+
+      // If configured model is not found (404), retry once with DEFAULT_GROQ_MODEL
+      if (firstAttempt?.status === 404 && modelName !== DEFAULT_GROQ_MODEL) {
+        const fallbackModelAttempt = await tryOpenAiCompatibleProvider({
+          url: "https://api.groq.com/openai/v1/chat/completions",
+          apiKey: groqKey,
+          model: DEFAULT_GROQ_MODEL,
+          systemInstruction,
+          recentHistory,
+          promptText,
+        });
+        if (fallbackModelAttempt?.reply) {
+          return {
+            reply: fallbackModelAttempt.reply,
+            provider: "groq",
+            model: DEFAULT_GROQ_MODEL,
+          };
+        }
+      }
+
+      return null;
     };
 
     const runGemini = async (modelName: string) => {
@@ -409,7 +446,7 @@ export async function POST(req: NextRequest) {
 
     const runOpenRouter = async (modelName: string = openRouterModel) => {
       if (!openRouterKey) return null;
-      const reply = await tryOpenAiCompatibleProvider({
+      const attempt = await tryOpenAiCompatibleProvider({
         url: "https://openrouter.ai/api/v1/chat/completions",
         apiKey: openRouterKey,
         model: modelName,
@@ -421,7 +458,9 @@ export async function POST(req: NextRequest) {
           "X-Title": "Lily Estudio Mentor AI",
         },
       });
-      return reply ? { reply, provider: "openrouter", model: modelName } : null;
+      return attempt?.reply
+        ? { reply: attempt.reply, provider: "openrouter", model: modelName }
+        : null;
     };
 
     // Explicit model selection first
@@ -457,7 +496,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // 2. CLOUD FALLBACK CHAIN (24/7 when laptop is OFF or busy)
+    // 2. CLOUD FALLBACK CHAIN (24/7 when laptop is OFF or local times out)
     const autoGroq = await runGroq(groqModel);
     if (autoGroq) return NextResponse.json(autoGroq);
 
